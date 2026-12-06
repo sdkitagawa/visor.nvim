@@ -8,21 +8,37 @@
 --      on every line of it
 --   3. pauses auto-pairs while that typing session runs, so each line receives
 --      exactly the characters you typed
---   4. maps one chord per pair to wrap the current line or selection
+--   4. maps one chord to surround the current line or selection, then reads
+--      the pair character
 
 local M = {}
 
 M.defaults = {
   key = "<A-b>",
+  wrap_key = "<A-s>",
   virtualedit = true,
   pause_autopairs = true,
-  wraps = {
-    { key = "<A-s>", open = '"', close = '"' },
-  },
 }
 
 local BLOCK = string.char(22)
 local SELECT_BLOCK = string.char(19)
+local ESC = string.char(27)
+
+--- Opening and closing character for every supported pair. A closer is
+--- accepted too and resolves to the same pair.
+local PAIRS = {
+  ['"'] = { '"', '"' },
+  ["'"] = { "'", "'" },
+  ["`"] = { "`", "`" },
+  ["("] = { "(", ")" },
+  [")"] = { "(", ")" },
+  ["["] = { "[", "]" },
+  ["]"] = { "[", "]" },
+  ["{"] = { "{", "}" },
+  ["}"] = { "{", "}" },
+  ["<"] = { "<", ">" },
+  [">"] = { "<", ">" },
+}
 
 --- Pause mini.pairs for the current buffer until Insert mode ends.
 ---
@@ -199,12 +215,37 @@ function M.wrap(open, close)
   vim.api.nvim_win_set_cursor(win, { row1, cursor_col })
 end
 
+--- Read one character and resolve it to a pair.
+---
+--- Esc, a control key, or a special-key sequence cancels. Any other printable
+--- character is used on both sides, so `*b*` and `_b_` work too.
+---@return string|nil open
+---@return string|nil close
+local function read_pair()
+  vim.api.nvim_echo({ { "Wrap with: " } }, false, {})
+  local ok, char = pcall(vim.fn.getcharstr)
+  vim.api.nvim_echo({ { "" } }, false, {})
+
+  if not ok or not char or char == "" then
+    return nil
+  end
+
+  local first = char:byte(1)
+  if not first or first < 32 or first == 0x80 then
+    return nil
+  end
+
+  local pair = PAIRS[char]
+  if pair then
+    return pair[1], pair[2]
+  end
+  return char, char
+end
+
 ---@param opts? table
 function M.setup(opts)
   opts = opts or {}
-  local wraps = opts.wraps ~= nil and opts.wraps or M.defaults.wraps
   opts = vim.tbl_deep_extend("force", vim.deepcopy(M.defaults), opts)
-  opts.wraps = wraps
 
   -- Block selection can extend past end-of-line only with "block".
   if opts.virtualedit then
@@ -240,18 +281,26 @@ function M.setup(opts)
     silent = true,
   })
 
-  -- One chord per pair: wraps the selection (or current line) with no prompt.
-  for _, wrap in ipairs(opts.wraps or {}) do
-    if wrap.key and wrap.open and wrap.close then
-      local open, close = wrap.open, wrap.close
-      vim.keymap.set({ "n", "x" }, wrap.key, function()
-        M.wrap(open, close)
-      end, {
-        desc = ("Wrap in %s%s"):format(open, close),
-        silent = true,
-      })
+  -- One chord: read the pair character, then wrap the selection or the
+  -- current line. No per-pair mappings.
+  vim.keymap.set({ "n", "x" }, opts.wrap_key, function()
+    local visual = vim.fn.mode():sub(1, 1) ~= "n"
+    local open, close = read_pair()
+    if not open then
+      if visual then
+        vim.api.nvim_feedkeys(
+          vim.api.nvim_replace_termcodes("<Esc>", true, false, true),
+          "nx",
+          false
+        )
+      end
+      return
     end
-  end
+    M.wrap(open, close)
+  end, {
+    desc = "Surround line/selection",
+    silent = true,
+  })
 
   return M
 end
