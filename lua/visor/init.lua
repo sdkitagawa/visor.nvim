@@ -8,6 +8,7 @@
 --      on every line of it
 --   3. pauses auto-pairs while that typing session runs, so each line receives
 --      exactly the characters you typed
+--   4. maps one chord per pair to wrap the current line or selection
 
 local M = {}
 
@@ -15,9 +16,13 @@ M.defaults = {
   key = "<A-b>",
   virtualedit = true,
   pause_autopairs = true,
+  wraps = {
+    { key = "<A-s>", open = '"', close = '"' },
+  },
 }
 
 local BLOCK = string.char(22)
+local SELECT_BLOCK = string.char(19)
 
 --- Pause mini.pairs for the current buffer until Insert mode ends.
 ---
@@ -52,9 +57,154 @@ local function start_block_insert(opts)
   return "I"
 end
 
+--- Byte length of the UTF-8 character starting at 0-based byte index `idx`.
+---@param line string
+---@param idx integer
+---@return integer
+local function char_len_at(line, idx)
+  local b = line:byte(idx + 1)
+  if not b then
+    return 1
+  end
+  if b >= 0xF0 then
+    return 4
+  end
+  if b >= 0xE0 then
+    return 3
+  end
+  if b >= 0xC0 then
+    return 2
+  end
+  return 1
+end
+
+--- Bounds of a whole line, keeping indentation and trailing space outside.
+---@param line string
+---@return integer left 0-based byte offset
+---@return integer right 0-based exclusive byte offset
+local function line_bounds(line)
+  local first = line:find("%S")
+  if not first then
+    return #line, #line
+  end
+  local last = #line
+  while last >= first and line:sub(last, last):match("%s") do
+    last = last - 1
+  end
+  return first - 1, last
+end
+
+--- Bounds of the block columns on one row, as 0-based byte offsets.
+---@param win integer
+---@param row integer
+---@param line string
+---@param vstart integer
+---@param vend integer
+---@return integer left
+---@return integer right
+local function block_bounds(win, row, line, vstart, vend)
+  local width = vim.fn.strdisplaywidth(line)
+  if vstart > width then
+    return #line, #line
+  end
+
+  local left = math.max(0, vim.fn.virtcol2col(win, row, vstart) - 1)
+  local right
+  if vend >= width then
+    right = #line
+  else
+    local idx = math.max(0, vim.fn.virtcol2col(win, row, vend) - 1)
+    right = idx + char_len_at(line, idx)
+  end
+
+  if left > right then
+    left = right
+  end
+  return left, right
+end
+
+--- Force a new undo block.
+---
+--- Buffer API changes can join the previous change when it has not been
+--- synced yet; setting 'undolevels' to its current value syncs the undo state
+--- so the wrap becomes exactly one undo step.
+local function sync_undo()
+  vim.o.undolevels = vim.o.undolevels
+end
+
+--- Wrap the current line or the Visual selection in open/close, once per line.
+---
+--- Block selections wrap the selected columns on every row; linewise and
+--- charwise selections wrap each line's text, leaving indentation outside.
+---@param open string
+---@param close string
+function M.wrap(open, close)
+  local mode = vim.fn.mode()
+  local first = mode:sub(1, 1)
+  local visual = first == "v"
+    or first == "V"
+    or first == "s"
+    or first == "S"
+    or first == BLOCK
+    or first == SELECT_BLOCK
+
+  local row1, row2, kind, vstart, vend
+  if visual then
+    local anchor = vim.fn.getpos("v")
+    local cur = vim.fn.getpos(".")
+    vstart = math.min(vim.fn.virtcol("v"), vim.fn.virtcol("."))
+    vend = math.max(vim.fn.virtcol("v"), vim.fn.virtcol("."))
+    row1 = math.min(anchor[2], cur[2])
+    row2 = math.max(anchor[2], cur[2])
+    kind = (first == BLOCK or first == SELECT_BLOCK) and "block" or "line"
+    vim.api.nvim_feedkeys(
+      vim.api.nvim_replace_termcodes("<Esc>", true, false, true),
+      "nx",
+      false
+    )
+  else
+    row1 = vim.fn.line(".")
+    row2 = row1
+    kind = "line"
+  end
+
+  local buf = vim.api.nvim_get_current_buf()
+  local win = vim.api.nvim_get_current_win()
+  local lines = vim.api.nvim_buf_get_lines(buf, row1 - 1, row2, false)
+  local cursor_col = 0
+
+  for i, line in ipairs(lines) do
+    local row = row1 + i - 1
+    local left, right
+    if kind == "block" then
+      left, right = block_bounds(win, row, line, vstart, vend)
+    else
+      left, right = line_bounds(line)
+    end
+
+    lines[i] = line:sub(1, left)
+      .. open
+      .. line:sub(left + 1, right)
+      .. close
+      .. line:sub(right + 1)
+
+    if row == row1 then
+      cursor_col = left + #open
+    end
+  end
+
+  -- One buffer change for the whole range: a single undo entry.
+  sync_undo()
+  vim.api.nvim_buf_set_lines(buf, row1 - 1, row2, false, lines)
+  vim.api.nvim_win_set_cursor(win, { row1, cursor_col })
+end
+
 ---@param opts? table
 function M.setup(opts)
-  opts = vim.tbl_deep_extend("force", M.defaults, opts or {})
+  opts = opts or {}
+  local wraps = opts.wraps ~= nil and opts.wraps or M.defaults.wraps
+  opts = vim.tbl_deep_extend("force", vim.deepcopy(M.defaults), opts)
+  opts.wraps = wraps
 
   -- Block selection can extend past end-of-line only with "block".
   if opts.virtualedit then
@@ -89,6 +239,19 @@ function M.setup(opts)
     desc = "Block selection",
     silent = true,
   })
+
+  -- One chord per pair: wraps the selection (or current line) with no prompt.
+  for _, wrap in ipairs(opts.wraps or {}) do
+    if wrap.key and wrap.open and wrap.close then
+      local open, close = wrap.open, wrap.close
+      vim.keymap.set({ "n", "x" }, wrap.key, function()
+        M.wrap(open, close)
+      end, {
+        desc = ("Wrap in %s%s"):format(open, close),
+        silent = true,
+      })
+    end
+  end
 
   return M
 end
