@@ -1,9 +1,14 @@
+<div align="center">
+    <img src="./docs/assets/svg/visor.svg?raw=true" width="550" alt="visor.nvim" />
+    <br /><br />
+</div>
+
 # Visor.nvim
 
 VS Code-style column (block) selection for Neovim, on one chord.
 
 A thin wrapper over Neovim's native blockwise Visual mode. It adds no selection
-engine of its own — just a portable trigger, the `virtualedit=block` guard,
+engine of its own, just a portable trigger, the `virtualedit=block` guard,
 literal multi-line typing, and one-chord wrapping, so the behavior is identical
 on LazyVim, NvChad, and plain Neovim.
 
@@ -106,7 +111,7 @@ to the cursor column, so the text still lines up.
 ### Auto-pairs are paused while typing on a block
 
 Block typing copies the characters you type to every line. Auto-pair plugins
-only act on the line you are typing on, so the rows can end up different — for
+only act on the line you are typing on, so the rows can end up different, for
 example, `"",` on the first line and `",` on the rest.
 
 To prevent that, starting the block insert with the second `Alt+b` sets
@@ -146,7 +151,7 @@ rectangle at once.
 
 Neovim's own block-selection command is `<C-V>`, but most terminals intercept
 `Ctrl+V` for paste before Neovim ever sees it. A substitute chord is needed, and
-it must survive Insert mode without colliding with typed text — so it has to be
+it must survive Insert mode without colliding with typed text, so it has to be
 a modifier chord or a function key.
 
 `<A-b>` is free in both LazyVim and NvChad. So is `<A-s>`; LazyVim's only
@@ -209,7 +214,7 @@ return {
 }
 ```
 
-You do not need to edit `lua/mappings.lua` or `lua/options.lua` — the plugin
+You do not need to edit `lua/mappings.lua` or `lua/options.lua`, the plugin
 installs its own mapping and option guard in `setup()`. Just make sure you have
 not rebound the same chord there yourself.
 
@@ -272,7 +277,7 @@ Alt+s <   ->  <...>
 ```
 
 The `key` is used verbatim in Normal, Visual, and Insert mode. In Insert it must
-be a chord that cannot be typed as text — a modifier chord (`<A-…>`, `<C-…>`) or
+be a chord that cannot be typed as text, a modifier chord (`<A-…>`, `<C-…>`) or
 a function key (`<F8>`). Plain sequences such as `gV` are fine in Normal/Visual
 but will fire while typing if mapped in Insert.
 
@@ -301,6 +306,6 @@ press is what lets you type on every line without a separate key.
   which is why the Insert mapping exits Insert first.
 - The plugin does not touch `mousemodel` or any other option; it only ensures
   `virtualedit` and the mappings.
-- `I`, `A`, `c`, `d` and `r` are still native after selecting a block — the
+- `I`, `A`, `c`, `d` and `r` are still native after selecting a block, the
   second `Alt+b` is a shortcut to `I` that also pauses auto-pairs for that
   insert.
